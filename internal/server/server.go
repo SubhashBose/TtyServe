@@ -262,7 +262,41 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	return securityHeaders(mux)
+	return securityHeaders(withBaseDir(s.cfg.BaseDir, mux))
+}
+
+// withBaseDir serves the app under a URL path prefix (base-dir). Handlers are
+// mounted with the prefix stripped, so every route keeps seeing the paths it
+// always has ("/", "/sessions", "/ws", ...) — including the logic that only
+// sets the session cookie on app-root paths and the anti-fixation check on
+// "/". The frontend needs no changes: all of its URLs are relative.
+//
+//	<base>        -> redirect to <base>/ (query kept: a share link must survive)
+//	<base>/...    -> the app
+//	anything else -> 404
+func withBaseDir(base string, next http.Handler) http.Handler {
+	if base == "" {
+		return next
+	}
+	app := http.StripPrefix(base, next)
+	last := base[strings.LastIndex(base, "/")+1:]
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, base+"/"):
+			app.ServeHTTP(w, r)
+		case r.URL.Path == base:
+			// Relative ("ttyserve/"), so it also resolves correctly behind a
+			// proxy that adds a prefix of its own in front of base-dir.
+			loc := last + "/"
+			if r.URL.RawQuery != "" {
+				loc += "?" + r.URL.RawQuery
+			}
+			w.Header().Set("Location", loc)
+			w.WriteHeader(http.StatusMovedPermanently)
+		default:
+			http.NotFound(w, r)
+		}
+	})
 }
 
 // securityHeaders sets response headers that apply to every route.

@@ -181,3 +181,34 @@ func TestValidateTabTitlePrecedence(t *testing.T) {
 		t.Error("tab-title must disable all auto-titling")
 	}
 }
+
+func TestBaseDirNormalization(t *testing.T) {
+	ok := map[string]string{
+		"":            "",
+		"/":           "",
+		"  ":          "",
+		"ttyserve":    "/ttyserve",
+		"/ttyserve":   "/ttyserve",
+		"/ttyserve/":  "/ttyserve",
+		"apps/term/":  "/apps/term",
+		"/a-b_c.d~e/": "/a-b_c.d~e",
+	}
+	for in, want := range ok {
+		cfg := Default()
+		cfg.BaseDir = in
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("base-dir %q: unexpected error %v", in, err)
+			continue
+		}
+		if cfg.BaseDir != want {
+			t.Errorf("base-dir %q normalized to %q, want %q", in, cfg.BaseDir, want)
+		}
+	}
+	for _, bad := range []string{"/a//b", "/../etc", "/a/./b", "/with space", "/q?x=1", "/frag#x", "/pct%20"} {
+		cfg := Default()
+		cfg.BaseDir = bad
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("base-dir %q should be rejected", bad)
+		}
+	}
+}

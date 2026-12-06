@@ -15,6 +15,11 @@ socket-perm: ""              # unix socket permissions: mode[:user[:group]],
                              # (names or numeric ids; empty part = unchanged;
                              # default: "" = umask decides). Connecting to a
                              # unix socket requires WRITE permission on it.
+base-dir: ""                 # URL path to serve under instead of /, e.g. "/ttyserve"
+                             # -> http://host:7681/ttyserve/ (the root then 404s).
+                             # Not needed behind a proxy that strips its own
+                             # prefix — use it when the prefix reaches ttyserve.
+                             # (default: "" = served at /)
 
 # Command run for each terminal session. Arguments go on the same line,
 # shell-style; quote arguments containing spaces. (default: $SHELL or /bin/bash)

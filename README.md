@@ -77,7 +77,7 @@ ttyserve --upgrade
 
 Open http://localhost:7681 (default listen address:port).
 
-Tip: A reverse proxy can serve TtyServe at any arbitrary base-path (http://some-host/to/a/subpath/) without requiring additional configuration at TtyServe's end. It is ensured that all assets and cookies are portable to work from any base-path.
+Tip: A reverse proxy can serve TtyServe at any arbitrary base-path (http://some-host/to/a/subpath/) without requiring additional configuration at TtyServe's end, as long as the proxy strips that prefix before forwarding. It is ensured that all assets and cookies are portable to work from any base-path. If the prefix instead reaches TtyServe unchanged — or you simply want TtyServe itself to answer under a sub-path — set `base-dir` (e.g. `--base-dir /ttyserve`): the app is then served at `/ttyserve/`, `/ttyserve` redirects there, and everything else returns 404.
 
 ## Configuration
 
@@ -93,6 +93,7 @@ defaults. See `config.example.yaml` for the annotated file with detailed informa
 | `listen`                             | IP address, interface name, or `unix://<path>` socket (default: all interfaces)                                                                    |
 | `port`                               | TCP port (default 7681; ignored for unix sockets)                                                                                                    |
 | `socket-perm`                        | unix socket permissions,`mode[:user[:group]]` (e.g. `660` or `0660::www-data`); default: umask decides                                         |
+| `base-dir`                           | URL path to serve under instead of `/`, e.g. `/ttyserve` → `http://host:7681/ttyserve/` (default: served at `/`)                    |
 | `multi-session`                      | enable tabs / multiple terminals (default: true)                                                                                                     |
 | `max-sessions-per-client`            | cap on tabs per client, incl. accepted shares (0 = unlimited)                                                                                        |
 | `close-on-exit`                      | remove a session/tab when its command exits (default true); false keeps the tab and offers restart on Enter                                          |

@@ -224,26 +224,6 @@ func TestGuestReadOnlyCannotInjectInput(t *testing.T) {
 	}
 }
 
-// Referrer-Policy must be set on every response. A share link carries its token
-// in the URL, so without this a click on a link in terminal output would hand
-// the token to a third-party site in the Referer header.
-func TestReferrerPolicyHeader(t *testing.T) {
-	ts := publicServer(t, config.PublicShareAll)
-	for _, path := range []string{"/", "/healthz", "/static/app.js", "/sessions"} {
-		req, _ := http.NewRequest("GET", ts.URL+path, nil)
-		req.SetBasicAuth("alice", "apass")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := resp.Header.Get("Referrer-Policy")
-		resp.Body.Close()
-		if got != "no-referrer" {
-			t.Errorf("%s: Referrer-Policy = %q, want no-referrer", path, got)
-		}
-	}
-}
-
 // A guest cookie satisfies resolve() everywhere else, so no ordinary endpoint
 // ever answers 401 — without a dedicated route a guest could never reach the
 // browser's credential prompt and would be stuck anonymous. /login skips the

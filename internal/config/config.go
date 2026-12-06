@@ -87,6 +87,13 @@ type Config struct {
 	// the current one, e.g. "0660::www-data"). Empty = umask default.
 	SocketPerm string `yaml:"socket-perm"`
 
+	// BaseDir is the URL path the app is served under, e.g. "/ttyserve" to
+	// serve it at http://host:port/ttyserve/ instead of the root. Empty = "/".
+	// Validate normalizes it to a leading slash and no trailing slash. Not
+	// needed behind a proxy that strips its own prefix (the app's URLs are all
+	// relative); this is for when the prefix reaches ttyserve intact.
+	BaseDir string `yaml:"base-dir"`
+
 	// Command run for each terminal session, as a single shell-style line
 	// (e.g. "/usr/bin/tmux new -A -s main"). Quote arguments that contain
 	// spaces. Validate splits it into Command (argv[0]) and Args.
@@ -321,6 +328,27 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
+// normalizeBaseDir turns "ttyserve", "/ttyserve/" etc. into "/ttyserve", and
+// "" or "/" into "" (served at the root). It accepts only a plain URL path:
+// no query, fragment, ".." or "." segments, empty segments, whitespace or
+// characters that would need escaping, so the prefix matches requests exactly
+// as browsers send them.
+func normalizeBaseDir(p string) (string, error) {
+	p = strings.Trim(strings.TrimSpace(p), "/")
+	if p == "" {
+		return "", nil
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." || !baseDirSegRe.MatchString(seg) {
+			return "", fmt.Errorf("base-dir must be a plain URL path like /ttyserve or /apps/term, got %q", p)
+		}
+	}
+	return "/" + p, nil
+}
+
+// baseDirSegRe is the URL-safe subset allowed in a base-dir path segment.
+var baseDirSegRe = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+
 // Validate checks config invariants and normalizes a few fields.
 func (c *Config) Validate() error {
 	argv, err := splitCommand(c.Command)
@@ -332,6 +360,11 @@ func (c *Config) Validate() error {
 	}
 	c.Command = argv[0]
 	c.Args = argv[1:]
+	base, err := normalizeBaseDir(c.BaseDir)
+	if err != nil {
+		return err
+	}
+	c.BaseDir = base
 	switch c.TabBarPosition {
 	case "top", "right":
 	case "":
