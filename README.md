@@ -110,6 +110,7 @@ defaults. See `config.example.yaml` for the annotated file with detailed informa
 | `max-clients-per-session`            | shared-viewer cap (default: 0 = unlimited)                                                                                                           |
 | `cookie-name`                        | short-term session cookie name (default `ttyserve_session`); change to run multiple instances on one host                                          |
 | `cookie-secure`                      | mark the session cookie `Secure` — HTTPS only (default false; set true behind TLS)                                                                |
+| `allow-cross-site-embed`             | make TtyServe work inside an iframe on a different site (default false); see [Embedding in another site](#embedding-in-another-site) |
 | `allow-origins`                      | extra websocket origins beyond same-host;`["*"]` = any                                                                                             |
 | `tls-cert-file` / `tls-key-file`   | path of tls cert/key files, both needed, this enables TLS (applies to TCP and unix-socket listeners alike)                                           |
 | `readonly`                           | `true` = read-only terminals, no client input (default: false)                                                                                     |
@@ -335,6 +336,50 @@ When share is readonly, the terminal display width is determined by only owner's
 
 Note: When displaying full screen terminal programs when sharing, like VI or even top, it is recommended to keep the main input user's browser window smaller than all viewers browser windows. This is because terminal display width is determined by input/main user, and if viewer widows is smaller, then texts would overflow in viewer's terminal, and would cause undesireable display.
 
+## Embedding in another site
+
+TtyServe can be shown inside an `<iframe>`. Whether it needs any setting
+depends on **which site** the parent page is on — "site" meaning the
+base domain, so `sub.domain.com` and `www.domain.com` are the same
+site, while `domain.com` and `other.org` are not.
+
+**Same-site parent — nothing to configure.** A page on `www.domain.com`
+framing `sub.domain.com` works as-is: the normal session cookie is sent in
+same-site frames.
+
+**Cross-site parent — set `allow-cross-site-embed: true`.** Browsers refuse
+ordinary cookies inside a frame from a different site (a cookie shared by
+every site that embeds a service is how cross-site tracking works).
+
+`allow-cross-site-embed` is only needed where a **cookie** carries the identity: `short_term`
+mode, and guests opening a public share link (in any persistent mode). In
+`user` and `proxy_header` mode identity comes from the login or the proxy's
+header, and with `session-persistence: false` from a per-page token in the URL,
+so none of them need the option for normal use.
+
+With the option on, such frames get their **own** cookie,
+`<cookie-name>_embed`, set `SameSite=None; Secure; Partitioned`:
+
+- **Partitioned** (CHIPS) means the browser keeps it in a separate jar per
+  embedding site. That removes the tracking concern, so browsers that block
+  third-party cookies still accept it.
+- **Direct visits and same-site frames are untouched** — they keep the normal
+  cookie, so turning the option on changes nothing for them.
+- **Each embedding site is a separate identity.** In `short_term` mode the
+  terminals opened inside an embed on `other.org` are not the ones you see when
+  visiting TtyServe directly (and "open frame in new tab" lands on the direct
+  ones). In `user` or `proxy_header` mode identity is the username or header, so
+  every context sees the same terminals.
+- **HTTPS is required as the browser sees it** — TtyServe's own TLS or a proxy
+  in front. Over plain HTTP the embed cookie is simply not stored, so only
+  cross-site embedding stays broken; nothing else is affected.
+- Public share links opened inside a cross-site embed get the same treatment
+  (`<cookie-name>_guest_embed`).
+
+TtyServe tells an embedded load apart using the `Sec-Fetch-Dest` /
+`Sec-Fetch-Site` headers the browser attaches to the page request (page script
+can't forge them). Browsers too old to send them are treated as direct visits.
+
 ## Robustness & protocol details
 
 - **Slow-client isolation** — the PTY read loop never blocks on a consumer, so
@@ -412,5 +457,10 @@ affecting the program or other viewers.
 - `proxy_header` mode trusts the header blindly — it is only safe when clients
   cannot reach ttyserve directly. Bind to a`unix://` socket or`127.0.0.1`,
   and configure the proxy to strip/overwrite the header on incoming requests.
-- Websocket origin policy is same-host by default. If the UI is served from a
+- **Cross-site request forgery:** requests that change something (`POST`,
+  `PUT`, `PATCH`, `DELETE`) are refused with 403 when their `Origin` is another
+  site — the same rule the websocket applies (same host, or listed in
+  `allow-origins`). Requests without an `Origin` (curl, scripts) are allowed;
+  browsers always send one on these methods.
+- The origin policy (websocket and write requests) is same-host by default. If the UI is served from a
   different host (e.g. behind a proxy), add that origin to`allow-origins`;`["*"]` disables the check entirely (not recommended with cookie auth).

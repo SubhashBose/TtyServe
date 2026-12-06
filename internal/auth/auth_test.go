@@ -52,7 +52,7 @@ func TestShortTermHonorsConfiguredUsers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid credentials rejected: %v", err)
 	}
-	if id.Key == "" || id.SetCookie == nil {
+	if id.Key == "" || len(id.SetCookies) == 0 {
 		t.Fatal("expected a cookie identity for an authenticated short_term request")
 	}
 }
@@ -85,7 +85,7 @@ func TestShortTermIdentityIsPerUserNotPerBrowser(t *testing.T) {
 	}
 	// Replay alice's cookie, but authenticated as bob (same browser).
 	r := req("bob", "bpass")
-	r.AddCookie(&http.Cookie{Name: a.cfg.CookieName, Value: first.SetCookie.Value})
+	r.AddCookie(&http.Cookie{Name: a.cfg.CookieName, Value: first.SetCookies[0].Value})
 	second, err := a.Authenticate(r)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestShortTermIdentityIsPerUserNotPerBrowser(t *testing.T) {
 
 	// Same user + same cookie must be stable, or tabs would be lost on reload.
 	r2 := req("alice", "apass")
-	r2.AddCookie(&http.Cookie{Name: a.cfg.CookieName, Value: first.SetCookie.Value})
+	r2.AddCookie(&http.Cookie{Name: a.cfg.CookieName, Value: first.SetCookies[0].Value})
 	again, err := a.Authenticate(r2)
 	if err != nil {
 		t.Fatal(err)
@@ -148,5 +148,138 @@ func TestUserModeUnchanged(t *testing.T) {
 	}
 	if id.Key != "user:bob" {
 		t.Fatalf("expected user:bob, got %q", id.Key)
+	}
+}
+
+func embedAuth(t *testing.T, on bool) *Authenticator {
+	t.Helper()
+	cfg := config.Default()
+	cfg.SessionPersistence = true
+	cfg.PersistenceMode = config.PersistShortTerm
+	cfg.AllowCrossSiteEmbed = on
+	a, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// load builds a page-load request carrying the given Fetch Metadata.
+func load(dest, site string) *http.Request {
+	r := httptest.NewRequest("GET", "/", nil)
+	if dest != "" {
+		r.Header.Set("Sec-Fetch-Dest", dest)
+		r.Header.Set("Sec-Fetch-Site", site)
+	}
+	return r
+}
+
+func names(cs []*http.Cookie) string {
+	var n []string
+	for _, c := range cs {
+		n = append(n, c.Name)
+	}
+	return strings.Join(n, ",")
+}
+
+// Which cookie a new visitor gets, by context. Only cross-site frames (and the
+// ambiguous self-navigating frame) get the embed cookie; everything else keeps
+// today's ordinary cookie, and with the option off nothing changes at all.
+func TestEmbedCookieChoice(t *testing.T) {
+	on, off := embedAuth(t, true), embedAuth(t, false)
+	cases := []struct {
+		name       string
+		a          *Authenticator
+		dest, site string
+		want       string
+	}{
+		{"direct visit", on, "document", "none", "ttyserve_session"},
+		{"no Fetch Metadata (old browser)", on, "", "", "ttyserve_session"},
+		{"same-site frame (a *.bose.dev parent)", on, "iframe", "same-site", "ttyserve_session"},
+		{"cross-site frame", on, "iframe", "cross-site", "ttyserve_session_embed"},
+		{"frame navigating itself: browser picks", on, "iframe", "same-origin", "ttyserve_session,ttyserve_session_embed"},
+		{"cross-site frame, option OFF", off, "iframe", "cross-site", "ttyserve_session"},
+	}
+	for _, c := range cases {
+		id, err := c.a.Authenticate(load(c.dest, c.site))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := names(id.SetCookies); got != c.want {
+			t.Errorf("%s: issued %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// The embed cookie must carry exactly what browsers need to accept it inside a
+// cross-site frame; the ordinary cookie must stay exactly as it was.
+func TestEmbedCookieAttributes(t *testing.T) {
+	a := embedAuth(t, true)
+	id, _ := a.Authenticate(load("iframe", "cross-site"))
+	e := id.SetCookies[0]
+	if e.SameSite != http.SameSiteNoneMode || !e.Secure || !e.Partitioned || !e.HttpOnly || e.Path != "" {
+		t.Fatalf("embed cookie attributes wrong: %+v", e)
+	}
+	// Serialized, as the browser will see it.
+	line := e.String()
+	for _, want := range []string{"SameSite=None", "Secure", "Partitioned", "HttpOnly"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("Set-Cookie %q lacks %s", line, want)
+		}
+	}
+
+	id, _ = a.Authenticate(load("document", "none"))
+	o := id.SetCookies[0]
+	if o.SameSite != http.SameSiteLaxMode || o.Partitioned || o.Secure != a.cfg.CookieSecure {
+		t.Fatalf("ordinary cookie must be unchanged: %+v", o)
+	}
+}
+
+// An embed cookie is honoured on later requests (fetches and the websocket
+// carry no frame signal), refreshed as an embed cookie — and ignored entirely
+// once the option is switched off.
+func TestEmbedCookieIsReadBack(t *testing.T) {
+	a := embedAuth(t, true)
+	first, _ := a.Authenticate(load("iframe", "cross-site"))
+	c := first.SetCookies[0]
+
+	r := httptest.NewRequest("GET", "/sessions", nil) // a fetch from inside the frame
+	r.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+	again, _ := a.Authenticate(r)
+	if again.Key != first.Key {
+		t.Fatal("the embed cookie must keep the same identity across requests")
+	}
+	if got := again.SetCookies[0]; got.Name != "ttyserve_session_embed" || !got.Partitioned {
+		t.Fatalf("refresh must keep the embed cookie's attributes: %+v", got)
+	}
+
+	b := embedAuth(t, false)
+	b.secret = a.secret // same signing key, so only the option differs
+	off, _ := b.Authenticate(r)
+	if off.Key == first.Key {
+		t.Fatal("with the option off, the embed cookie must not be honoured")
+	}
+}
+
+// The guest cookie (public share links) gets the same treatment, and signing in
+// clears both variants — the partitioned one with the attribute that targets
+// its jar.
+func TestGuestEmbedCookie(t *testing.T) {
+	a := embedAuth(t, true)
+	tok, cs := a.NewGuestToken(load("iframe", "cross-site"))
+	if names(cs) != "ttyserve_session_guest_embed" || !cs[0].Partitioned {
+		t.Fatalf("guest in a cross-site frame got %q", names(cs))
+	}
+	r := httptest.NewRequest("GET", "/sessions", nil)
+	r.AddCookie(&http.Cookie{Name: cs[0].Name, Value: cs[0].Value})
+	if got, ok := a.GuestToken(r); !ok || got != tok {
+		t.Fatal("embed guest cookie must be read back")
+	}
+	clear := a.ClearGuestCookies()
+	if names(clear) != "ttyserve_session_guest,ttyserve_session_guest_embed" || !clear[1].Partitioned || clear[1].MaxAge >= 0 {
+		t.Fatalf("sign-in must clear both guest cookies: %+v", clear)
+	}
+	if n := names(embedAuth(t, false).ClearGuestCookies()); n != "ttyserve_session_guest" {
+		t.Fatalf("with the option off only the ordinary guest cookie is touched, got %q", n)
 	}
 }

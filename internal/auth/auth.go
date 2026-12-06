@@ -50,9 +50,10 @@ var ErrNoIdentityHeader = errors.New("missing identity header (proxy_header mode
 type Identity struct {
 	// Key is the stable identity used to look up the client's sessions.
 	Key string
-	// SetCookie, if non-nil, must be written to the response (short-term mode
-	// issuing a fresh cookie).
-	SetCookie *http.Cookie
+	// SetCookies must be written to the response. Usually one cookie
+	// (short-term mode issuing or refreshing its cookie); two when the context
+	// is ambiguous and the browser has to pick (see newCookies).
+	SetCookies []*http.Cookie
 }
 
 // Authenticate resolves the request identity according to the configured mode.
@@ -146,31 +147,123 @@ func (a *Authenticator) Authenticate(r *http.Request) (Identity, error) {
 // Distinct from the session cookie so the two can never be confused.
 func (a *Authenticator) GuestCookieName() string { return a.cfg.CookieName + "_guest" }
 
-// NewGuestToken mints a fresh anonymous identity and the cookie that carries it.
-func (a *Authenticator) NewGuestToken() (string, *http.Cookie) {
+// NewGuestToken mints a fresh anonymous identity and the cookie(s) that carry
+// it — the embed variant when the share link is opened inside a cross-site
+// iframe.
+func (a *Authenticator) NewGuestToken(r *http.Request) (string, []*http.Cookie) {
 	token := randToken(24)
-	c := a.buildCookie(a.signCookie(token))
-	c.Name = a.GuestCookieName()
-	return token, c
+	return token, a.newCookies(r, a.GuestCookieName(), a.signCookie(token))
 }
 
-// ClearGuestCookie expires the anonymous identity, so a guest who signs in
+// ClearGuestCookies expires the anonymous identity, so a guest who signs in
 // stops presenting it. Without this the guest cookie lingers and would silently
-// take over again the moment the browser drops its cached credentials.
-func (a *Authenticator) ClearGuestCookie() *http.Cookie {
+// take over again the moment the browser drops its cached credentials. Both
+// variants are cleared; deleting the partitioned one needs the Partitioned
+// attribute too, or the browser looks in the wrong jar.
+func (a *Authenticator) ClearGuestCookies() []*http.Cookie {
 	c := a.buildCookie("")
 	c.Name = a.GuestCookieName()
 	c.MaxAge = -1
-	return c
+	out := []*http.Cookie{c}
+	if a.cfg.AllowCrossSiteEmbed {
+		e := a.embedCookie(a.GuestCookieName(), "")
+		e.MaxAge = -1
+		out = append(out, e)
+	}
+	return out
 }
 
 // GuestToken returns the identity token from a valid guest cookie.
 func (a *Authenticator) GuestToken(r *http.Request) (string, bool) {
-	c, err := r.Cookie(a.GuestCookieName())
-	if err != nil {
-		return "", false
+	token, _, ok := a.readCookie(r, a.GuestCookieName())
+	return token, ok
+}
+
+// --- Cross-site embedding ---
+//
+// Inside an iframe on a DIFFERENT site, browsers refuse ordinary cookies (a
+// cookie shared by every site embedding TtyServe is a tracking vector), so
+// without help every request there is a stranger and nothing works. With
+// allow-cross-site-embed, such frames get their own cookie, under its own name
+// ("<name>_embed"): SameSite=None; Secure; Partitioned. Partitioned (CHIPS)
+// stores it per embedding site, which is why browsers that block third-party
+// cookies still accept it.
+//
+// Direct visits and same-site frames keep the ordinary Lax cookie, so turning
+// the option on changes nothing for them, and the SameSite=None cookie never
+// lands in TtyServe's own top-level jar in the common cases. The separate name
+// keeps the two from ever shadowing each other — including in old browsers
+// that ignore Partitioned and would otherwise overwrite the ordinary cookie.
+//
+// Which kind to issue is decided from Fetch Metadata (Sec-Fetch-*), set by the
+// browser and not forgeable by page script. Only a page load into a frame
+// carries the signal; later fetches and the websocket simply present whichever
+// cookie the browser holds for that context.
+
+// embedName is the cookie name used inside cross-site embeds.
+func embedName(name string) string { return name + "_embed" }
+
+// embedCookie is the cookie for a cross-site embed: the ordinary cookie's
+// lifetime and HttpOnly, but SameSite=None (so the browser sends it inside the
+// frame), Secure (required for SameSite=None, whatever cookie-secure says —
+// over plain HTTP only embedding fails) and Partitioned.
+func (a *Authenticator) embedCookie(name, value string) *http.Cookie {
+	c := a.buildCookie(value)
+	c.Name = embedName(name)
+	c.Secure = true
+	c.SameSite = http.SameSiteNoneMode
+	c.Partitioned = true
+	return c
+}
+
+// newCookies builds the cookie(s) carrying a freshly minted identity, by context:
+//   - a frame loaded by a cross-site page: the embed cookie
+//   - a frame navigated from its own origin: both. This is a cross-site embed
+//     reloading itself (the sign-in button, the trailing-slash redirect) or a
+//     same-origin parent; the header can't tell which, but the browser knows
+//     and keeps whichever cookie its policy allows there
+//   - anything else (direct visit, same-site frame, browsers without Fetch
+//     Metadata): the ordinary cookie
+func (a *Authenticator) newCookies(r *http.Request, name, value string) []*http.Cookie {
+	ordinary := a.buildCookie(value)
+	ordinary.Name = name
+	if !a.cfg.AllowCrossSiteEmbed {
+		return []*http.Cookie{ordinary}
 	}
-	return a.verifyCookie(c.Value)
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	if dest != "iframe" && dest != "frame" {
+		return []*http.Cookie{ordinary}
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "cross-site":
+		return []*http.Cookie{a.embedCookie(name, value)}
+	case "same-origin":
+		return []*http.Cookie{ordinary, a.embedCookie(name, value)}
+	}
+	return []*http.Cookie{ordinary}
+}
+
+// readCookie returns the signed token from the ordinary cookie or, with
+// embedding on, the embed cookie — plus a fresh copy of whichever it was, so
+// sliding expiration keeps its attributes. In practice a request carries only
+// one of them: the ordinary cookie isn't sent inside a cross-site frame, and
+// the embed cookie only exists in the embedding site's partition.
+func (a *Authenticator) readCookie(r *http.Request, name string) (string, *http.Cookie, bool) {
+	if c, err := r.Cookie(name); err == nil {
+		if token, ok := a.verifyCookie(c.Value); ok {
+			fresh := a.buildCookie(c.Value)
+			fresh.Name = name
+			return token, fresh, true
+		}
+	}
+	if a.cfg.AllowCrossSiteEmbed {
+		if c, err := r.Cookie(embedName(name)); err == nil {
+			if token, ok := a.verifyCookie(c.Value); ok {
+				return token, a.embedCookie(name, c.Value), true
+			}
+		}
+	}
+	return "", nil, false
 }
 
 // gateUser enforces configured users as a plain access gate, returning the
@@ -207,13 +300,11 @@ func (a *Authenticator) shortTerm(r *http.Request, user string) (Identity, error
 		}
 		return "cookie:" + token + "|user:" + user
 	}
-	if c, err := r.Cookie(a.cfg.CookieName); err == nil {
-		if token, ok := a.verifyCookie(c.Value); ok {
-			return Identity{Key: key(token), SetCookie: a.buildCookie(c.Value)}, nil
-		}
+	if token, fresh, ok := a.readCookie(r, a.cfg.CookieName); ok {
+		return Identity{Key: key(token), SetCookies: []*http.Cookie{fresh}}, nil
 	}
 	token := randToken(24)
-	return Identity{Key: key(token), SetCookie: a.buildCookie(a.signCookie(token))}, nil
+	return Identity{Key: key(token), SetCookies: a.newCookies(r, a.cfg.CookieName, a.signCookie(token))}, nil
 }
 
 func (a *Authenticator) buildCookie(value string) *http.Cookie {

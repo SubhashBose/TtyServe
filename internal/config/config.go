@@ -146,7 +146,17 @@ type Config struct {
 	// production behind TLS.
 	CookieSecure bool `yaml:"cookie-secure"`
 
-	// AllowOrigins lists extra Origin values permitted to open websockets,
+	// AllowCrossSiteEmbed lets TtyServe work inside an iframe on a DIFFERENT
+	// site (another registrable domain). Browsers refuse ordinary cookies
+	// there, so such embeds get their own cookie, issued only in that context:
+	// SameSite=None; Secure; Partitioned. Direct visits and same-site embeds
+	// keep the ordinary cookie either way. Needs the browser to reach TtyServe
+	// over HTTPS (directly or via a proxy); over plain HTTP only cross-site
+	// embedding stays broken.
+	AllowCrossSiteEmbed bool `yaml:"allow-cross-site-embed"`
+
+	// AllowOrigins lists extra Origin values permitted to open websockets and
+	// make state-changing requests (POST/PUT/PATCH/DELETE),
 	// beyond same-host which is always allowed. Use ["*"] to allow all
 	// (matches previous behavior; not recommended with cookie auth).
 	AllowOrigins []string `yaml:"allow-origins"`

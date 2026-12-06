@@ -262,7 +262,7 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	return securityHeaders(withBaseDir(s.cfg.BaseDir, mux))
+	return securityHeaders(sameOriginWrites(s.cfg, withBaseDir(s.cfg.BaseDir, mux)))
 }
 
 // withBaseDir serves the app under a URL path prefix (base-dir). Handlers are
@@ -296,6 +296,35 @@ func withBaseDir(base string, next http.Handler) http.Handler {
 		default:
 			http.NotFound(w, r)
 		}
+	})
+}
+
+// sameOriginWrites refuses state-changing requests (anything but GET, HEAD and
+// OPTIONS) whose Origin is another site's — cross-site request forgery: a page
+// elsewhere making the visitor's browser create, close, rename or share
+// terminals using the visitor's cookie.
+//
+// The ordinary session cookie is SameSite=Lax, which already keeps it off such
+// requests; this check is what protects the cookies that can't be Lax — the
+// embed cookie (SameSite=None) and the basic-auth credentials browsers attach
+// on their own — and it holds for every identity mode alike.
+//
+// It is the same rule the websocket upgrade has always enforced (same host, or
+// listed in allow-origins), so any deployment where the terminal connects
+// passes it unchanged. A request without an Origin header is allowed:
+// browsers always send one on these methods, so its absence means a
+// non-browser client (curl, scripts), which no forged page can produce.
+func sameOriginWrites(cfg config.Config, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if !originAllowed(cfg, r) {
+				http.Error(w, "cross-origin request refused", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -347,10 +376,10 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) (*session.Clien
 	// endpoints directly under the app root ("/", "/sessions", "/ws"): item
 	// paths like /sessions/<id> have a deeper directory and would mint
 	// shadow cookies, so they never set one.
-	if id.SetCookie != nil {
-		switch r.URL.Path {
-		case "/", "/sessions", "/ws":
-			http.SetCookie(w, id.SetCookie)
+	switch r.URL.Path {
+	case "/", "/sessions", "/ws":
+		for _, c := range id.SetCookies {
+			http.SetCookie(w, c)
 		}
 	}
 	cl := s.mgr.Client(id.Key)
@@ -383,9 +412,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Authenticated: drop the anonymous identity and return to the app.
-	http.SetCookie(w, s.auth.ClearGuestCookie())
-	if id.SetCookie != nil {
-		http.SetCookie(w, id.SetCookie)
+	for _, c := range s.auth.ClearGuestCookies() {
+		http.SetCookie(w, c)
+	}
+	for _, c := range id.SetCookies {
+		http.SetCookie(w, c)
 	}
 	// Set Location by hand rather than via http.Redirect: that helper resolves
 	// a relative target against the request path and emits an ABSOLUTE one, so
@@ -418,8 +449,8 @@ func (s *Server) guestIdentity(r *http.Request) (auth.Identity, bool) {
 	if token == "" || !s.mgr.IsPublicShare(token) {
 		return auth.Identity{}, false
 	}
-	tok, cookie := s.auth.NewGuestToken()
-	return auth.Identity{Key: session.GuestIDPrefix + tok, SetCookie: cookie}, true
+	tok, cookies := s.auth.NewGuestToken(r)
+	return auth.Identity{Key: session.GuestIDPrefix + tok, SetCookies: cookies}, true
 }
 
 // urlSpawnParams extracts per-session spawn parameters from the request

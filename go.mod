@@ -1,6 +1,6 @@
 module ttyserve
 
-go 1.22
+go 1.23
 
 require (
 	github.com/SubhashBose/GoPkg-selfupdater v1.0.0

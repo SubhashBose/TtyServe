@@ -251,3 +251,72 @@ func TestReferrerPolicyHeader(t *testing.T) {
 		}
 	}
 }
+
+// --- cross-site write protection ---
+
+func originServer(t *testing.T, allow ...string) *httptest.Server {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Command = "/bin/bash"
+	cfg.AllowOrigins = allow
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := auth.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := session.NewManager(cfg)
+	srv, err := New(cfg, a, mgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() { ts.Close(); mgr.Shutdown() })
+	return ts
+}
+
+func send(t *testing.T, ts *httptest.Server, method, path, origin string) int {
+	t.Helper()
+	req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(`{}`))
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// Writes from another site are refused (CSRF); the app's own writes, writes
+// from listed origins, and non-browser clients (no Origin) pass; reads are
+// never affected.
+func TestCrossOriginWritesRefused(t *testing.T) {
+	ts := originServer(t)
+	self := ts.URL // same host as the server, as the app's own pages are
+	for _, c := range []struct {
+		method, path, origin string
+		want                 int
+	}{
+		{"POST", "/sessions", "https://evil.example", http.StatusForbidden},
+		{"POST", "/sessions", "null", http.StatusForbidden}, // sandboxed frame / opaque origin
+		{"PUT", "/sessions/order", "https://evil.example", http.StatusForbidden},
+		{"DELETE", "/sessions/x", "https://evil.example", http.StatusForbidden},
+		{"PATCH", "/sessions/x", "https://evil.example", http.StatusForbidden},
+		{"POST", "/sessions", self, http.StatusCreated},             // the app itself
+		{"POST", "/sessions", "", http.StatusCreated},               // curl, scripts
+		{"GET", "/sessions", "https://evil.example", http.StatusOK}, // reads untouched
+	} {
+		if got := send(t, ts, c.method, c.path, c.origin); got != c.want {
+			t.Errorf("%s %s Origin=%q -> %d, want %d", c.method, c.path, c.origin, got, c.want)
+		}
+	}
+
+	// An origin listed in allow-origins is let through, same as the websocket.
+	listed := originServer(t, "https://parent.example")
+	if got := send(t, listed, "POST", "/sessions", "https://parent.example"); got != http.StatusCreated {
+		t.Errorf("listed origin refused: %d", got)
+	}
+}

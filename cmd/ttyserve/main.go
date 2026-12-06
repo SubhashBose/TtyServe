@@ -39,6 +39,7 @@ func main() {
 	port := flag.IntP("port", "p", def.Port, "TCP `port` to listen on")
 	socketPerm := flag.String("socket-perm", def.SocketPerm, "unix socket permissions: `mode[:user[:group]]`, e.g. 660 or 0660::www-data")
 	baseDir := flag.StringP("base-dir", "b", def.BaseDir, "URL `path` to serve under instead of /, e.g. /ttyserve")
+	crossSiteEmbed := flag.Bool("allow-cross-site-embed", def.AllowCrossSiteEmbed, "make TtyServe work inside an iframe on a different site (needs HTTPS, directly or via a proxy)")
 	multiSession := flag.BoolP("multi-session", "M", def.MultiSession, "enable multiple sessions (tabs) per client")
 	maxSessions := flag.Int("max-sessions-per-client", def.MaxSessionsPerClient, "cap on tabs per client (0 = unlimited)")
 	closeOnExit := flag.Bool("close-on-exit", def.CloseOnExit, "remove a session/tab when its command exits")
@@ -139,6 +140,8 @@ func main() {
 			cfg.SocketPerm = *socketPerm
 		case "base-dir":
 			cfg.BaseDir = *baseDir
+		case "allow-cross-site-embed":
+			cfg.AllowCrossSiteEmbed = *crossSiteEmbed
 		case "command":
 			cfg.Command = *command
 		case "working-dir":

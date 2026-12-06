@@ -77,8 +77,19 @@ auth-realm: "ttyserve"       # (default: ttyserve)
 idle-timeout: 5m             # reap sessions with no connection this long (default: 5m)
 cookie-name: "ttyserve_session"  # (default: ttyserve_session)
 cookie-secure: false         # set true when serving over HTTPS (default: false)
+allow-cross-site-embed: false  # make TtyServe work inside an iframe on a DIFFERENT
+                             # site. Such frames get their own cookie
+                             # (<cookie-name>_embed: SameSite=None; Secure;
+                             # Partitioned); direct visits keep the normal one.
+                             # Needs HTTPS as the browser sees it (TtyServe's TLS
+                             # or a proxy's). Not needed for same-site parents
+                             # (e.g. calc.example.com inside www.example.com).
+                             # Only matters where a cookie carries identity:
+                             # short_term mode, and guests on public share links.
+                             # (default: false)
 
-# Extra Origins allowed to open websockets (same-host is always allowed).
+# Extra Origins allowed to open websockets and make changes (POST/PUT/PATCH/
+# DELETE); same-host is always allowed.
 # Needed if you serve the UI behind a proxy on a different host. ["*"] = any.
 allow-origins: []            # (default: none)
 
