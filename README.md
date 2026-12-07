@@ -376,6 +376,15 @@ With the option on, such frames get their **own** cookie,
 - Public share links opened inside a cross-site embed get the same treatment
   (`<cookie-name>_guest_embed`).
 
+**Clipboard in a frame.** Select-to-copy works in any frame. Middle-click paste
+has to *read* the clipboard, which browsers only allow a frame from another
+origin (including `tty.example.com` inside
+`www.example.com`) when the parent page grants it:
+
+```html
+<iframe src="https://tty.example.com/" allow="clipboard-read; clipboard-write"></iframe>
+```
+
 TtyServe tells an embedded load apart using the `Sec-Fetch-Dest` /
 `Sec-Fetch-Site` headers the browser attaches to the page request (page script
 can't forge them). Browsers too old to send them are treated as direct visits.

@@ -913,23 +913,30 @@
   function hideDrop() { dropEl.style.display = "none"; dropTarget = null; }
   let dropTarget = null;
 
-  // Copy text to the clipboard; falls back to a hidden textarea +
-  // execCommand for non-secure (plain http) contexts where the async
-  // Clipboard API is unavailable.
+  // Copy text to the clipboard. The async Clipboard API is preferred; the
+  // legacy copy command (via a hidden textarea) is the fallback, used both
+  // where the API is missing (plain http: not a secure context) and where it is
+  // refused — notably inside a cross-origin iframe whose parent didn't grant
+  // clipboard-write. That Permissions Policy covers only the async API, so the
+  // legacy command still works there and select-to-copy keeps working when
+  // TtyServe is embedded.
   function copyText(text, entry) {
+    const legacy = () => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (e) {}
+      ta.remove();
+      if (entry) entry.term.focus(); // the textarea stole focus
+    };
     if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(text).catch(() => {});
+      navigator.clipboard.writeText(text).catch(legacy);
       return;
     }
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand("copy"); } catch (e) {}
-    ta.remove();
-    if (entry) entry.term.focus(); // the textarea stole focus
+    legacy();
   }
 
   // Render a tab title. Auto titles come with their components (process
@@ -1034,7 +1041,12 @@
       if (navigator.clipboard && navigator.clipboard.readText) {
         navigator.clipboard.readText()
           .then((text) => { if (text) term.paste(text); })
-          .catch(() => showStatus("clipboard read blocked by browser"));
+          // Reading has no unrestricted fallback. Inside a cross-origin frame
+          // the usual cause is the parent page not granting clipboard-read;
+          // the browser's own paste shortcut isn't affected by that.
+          .catch(() => showStatus(window.self !== window.top
+            ? "paste blocked: the embedding page must allow clipboard-read (Ctrl+Shift+V works)"
+            : "clipboard read blocked by browser"));
       } else {
         showStatus("paste needs HTTPS (Ctrl+Shift+V still works)");
       }
