@@ -96,7 +96,9 @@
         // Surface the server's message (e.g. "session limit reached ...").
         let msg = "";
         try { msg = (await res.text()).trim(); } catch (e) {}
-        throw new Error(msg || method + " " + path + " -> " + res.status);
+        const err = new Error(msg || method + " " + path + " -> " + res.status);
+        err.status = res.status;
+        throw err;
       }
       if (res.status === 204) return null;
       return res.json();
@@ -1343,6 +1345,12 @@
     try {
       await api("POST", "sessions/" + encodeURIComponent(entry.id) + "/restart");
     } catch (e) {
+      if (e.status === 404) {
+        // The session itself is gone (the server restarted while the exit
+        // notice was showing): start a fresh one in this tab instead.
+        entry.sessionGone = true;
+        return restartSession(entry);
+      }
       showStatus("restart failed");
       return;
     }

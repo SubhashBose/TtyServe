@@ -222,6 +222,12 @@ func (a *Authenticator) embedCookie(name, value string) *http.Cookie {
 //     reloading itself (the sign-in button, the trailing-slash redirect) or a
 //     same-origin parent; the header can't tell which, but the browser knows
 //     and keeps whichever cookie its policy allows there
+//   - a request still carrying a stale embed cookie (signed by a previous
+//     process): the embed cookie again, plus the ordinary one if that was
+//     carried too. Fetches and websockets carry no frame signal, so this is
+//     the only way to re-mint inside a cross-site frame after a restart;
+//     handing it the ordinary cookie, which the frame can't keep, would make
+//     every request a new identity and the client reconnect forever
 //   - anything else (direct visit, same-site frame, browsers without Fetch
 //     Metadata): the ordinary cookie
 func (a *Authenticator) newCookies(r *http.Request, name, value string) []*http.Cookie {
@@ -229,6 +235,12 @@ func (a *Authenticator) newCookies(r *http.Request, name, value string) []*http.
 	ordinary.Name = name
 	if !a.cfg.AllowCrossSiteEmbed {
 		return []*http.Cookie{ordinary}
+	}
+	if _, err := r.Cookie(embedName(name)); err == nil {
+		if _, err := r.Cookie(name); err == nil {
+			return []*http.Cookie{ordinary, a.embedCookie(name, value)}
+		}
+		return []*http.Cookie{a.embedCookie(name, value)}
 	}
 	dest := r.Header.Get("Sec-Fetch-Dest")
 	if dest != "iframe" && dest != "frame" {

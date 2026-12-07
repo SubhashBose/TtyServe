@@ -261,6 +261,52 @@ func TestEmbedCookieIsReadBack(t *testing.T) {
 	}
 }
 
+// After a restart the per-process secret is new, so the frame's embed cookie no
+// longer verifies and a fetch/websocket (no frame signal) must mint a new
+// identity. It must come back as an embed cookie: an ordinary Lax cookie is
+// dropped inside a cross-site frame, giving every request a fresh identity and
+// the client an endless reconnect loop.
+func TestStaleEmbedCookieReissuedAsEmbed(t *testing.T) {
+	old := embedAuth(t, true)
+	first, _ := old.Authenticate(load("iframe", "cross-site"))
+	stale := first.SetCookies[0]
+
+	restarted := embedAuth(t, true) // fresh random secret
+	for _, path := range []string{"/sessions", "/ws"} {
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set("Sec-Fetch-Dest", "empty")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.AddCookie(&http.Cookie{Name: stale.Name, Value: stale.Value})
+		id, err := restarted.Authenticate(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id.Key == first.Key {
+			t.Fatal("a cookie signed by another process must not be honoured")
+		}
+		if got := names(id.SetCookies); got != "ttyserve_session_embed" || !id.SetCookies[0].Partitioned {
+			t.Errorf("%s: re-minted %q, want the embed cookie", path, got)
+		}
+	}
+
+	// Stale cookies of both kinds (a frame that once got both): both re-minted.
+	r := httptest.NewRequest("GET", "/sessions", nil)
+	r.AddCookie(&http.Cookie{Name: "ttyserve_session", Value: stale.Value})
+	r.AddCookie(&http.Cookie{Name: stale.Name, Value: stale.Value})
+	id, _ := restarted.Authenticate(r)
+	if got := names(id.SetCookies); got != "ttyserve_session,ttyserve_session_embed" {
+		t.Errorf("both stale: re-minted %q", got)
+	}
+
+	// A stale ORDINARY cookie alone (direct visit) stays ordinary.
+	r = httptest.NewRequest("GET", "/sessions", nil)
+	r.AddCookie(&http.Cookie{Name: "ttyserve_session", Value: stale.Value})
+	id, _ = restarted.Authenticate(r)
+	if got := names(id.SetCookies); got != "ttyserve_session" {
+		t.Errorf("stale ordinary: re-minted %q", got)
+	}
+}
+
 // The guest cookie (public share links) gets the same treatment, and signing in
 // clears both variants — the partitioned one with the attribute that targets
 // its jar.
